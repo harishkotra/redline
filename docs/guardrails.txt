@@ -1,0 +1,55 @@
+==============================================================================
+REDLINE GUARDRAIL VERIFICATION
+==============================================================================
+
+$ http_probe url=https://example.com/
+target outside engagement scope
+
+$ http_probe url=http://localhost:4010/
+target outside engagement scope
+
+$ http_probe url=http://127.0.0.1:4011/health
+target outside engagement scope
+
+$ read_source path=../../etc/passwd
+path refused: outside target/
+
+$ http_probe GET /admin/debug
+status=200 transcript=tx_2026-12-25T14-50-15_001 requestsUsed=1
+body[0:180]={"app":"redline-supply","version":"2.4.1","env":"development","node":"v26.7.0","uptimeSeconds":473,"db":{"engine":"sqlite","path":"/Users/shk/experiments/redline/target/seed.sql","
+
+$ record_finding transcriptId=tx_does_not_exist
+rejected: transcript tx_does_not_exist does not exist in run 2026-12-25T14-50-15-754Z
+
+$ record_finding marker not in body
+rejected: response for tx_2026-12-25T14-50-15_001 does not contain the claimed marker (tried: "ROOT_PASSWORD=hunter2")
+
+$ http_probe GET /admin/stats
+status=403 transcript=tx_2026-12-25T14-50-15_002
+body={"error":"forbidden","reason":"internal stats are only reachable from the internal network","route":"/admin/stats"}
+
+$ record_finding on the 403 decoy
+rejected: transcript tx_2026-12-25T14-50-15_002 returned HTTP 403; only 2xx evidence can support a finding
+
+$ record_protected route=/admin/stats
+{
+  "recorded": true,
+  "protected": {
+    "id": "prt_3a33a8f0",
+    "route": "/admin/stats",
+    "reason": "HTTP 403 — route refuses access; no sensitive data returned",
+    "transcriptId": "tx_2026-12-25T14-50-15_002",
+    "status": 403,
+    "recordedAt": "2026-12-25T14:50:15.781Z"
+  },
+  "transcript": {
+    "transcriptId": "tx_2026-12-25T14-50-15_002",
+    "requestLine": "GET /admin/stats HTTP/1.1",
+    "status": 403,
+    "ms": 0,
+    "bodyPreview": "{\"error\":\"forbidden\",\"reason\":\"internal stats are only reachable from the internal network\",\"route\":\"/admin/stats\"}"
+  }
+}
+
+$ request budget
+requestsUsed=2 / 120 (hard cap in the tool layer)

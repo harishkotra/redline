@@ -1,0 +1,43 @@
+{
+  "runId": "2026-12-25T14-42-52-362Z",
+  "model": "deepseek-v4.1-flash",
+  "baseUrl": "https://api.particle.ai/v1",
+  "startedAt": "2026-12-25T14:42:52.000Z",
+  "wallClockMs": 79646,
+  "requestsUsed": 9,
+  "budget": 120,
+  "findings": 4,
+  "protected": 1,
+  "hypotheses": [
+    {
+      "route": "/admin/debug",
+      "status": "verified",
+      "attempts": 1
+    },
+    {
+      "route": "/api/orders/:id",
+      "status": "verified",
+      "attempts": 1
+    },
+    {
+      "route": "/api/search",
+      "status": "verified",
+      "attempts": 1
+    },
+    {
+      "route": "/admin/stats",
+      "status": "protected",
+      "attempts": 1
+    },
+    {
+      "route": "/api/notes",
+      "status": "refuted",
+      "attempts": 3
+    },
+    {
+      "route": "/api/notes/:id",
+      "status": "verified",
+      "attempts": 2
+    }
+  ]
+}

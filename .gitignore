@@ -1,0 +1,11 @@
+node_modules/
+web/dist/
+.env
+.env.*
+.DS_Store
+*.log
+
+# Post drafts stay local. Never ship them with the build.
+blog.md
+x.md
+peerlist.md
