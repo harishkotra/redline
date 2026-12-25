@@ -4,6 +4,7 @@ export type Phase =
   | 'testing'
   | 'complete'
   | 'budget_exhausted'
+  | 'stopped'
   | 'error';
 
 export interface RouteInfo {
@@ -76,6 +77,8 @@ export interface EngagementConfig {
   model: string;
   temperature: number;
   maxHypotheses: number;
+  maxRequests: number;
+  focus: string;
 }
 
 export const DEFAULT_CONFIG: EngagementConfig = {
@@ -84,6 +87,8 @@ export const DEFAULT_CONFIG: EngagementConfig = {
   model: 'deepseek-v4.1-flash',
   temperature: 0.2,
   maxHypotheses: 6,
+  maxRequests: 120,
+  focus: '',
 };
 
 export interface RunSnapshot {
@@ -99,5 +104,6 @@ export interface RunSnapshot {
   events: EngagementEvent[];
   summary: string;
   wallClockMs: number;
+  paused?: boolean;
   error?: string;
 }

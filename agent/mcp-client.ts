@@ -71,10 +71,14 @@ export class McpTools {
   }
 }
 
-export async function resetEngagementRun(): Promise<{ runId: string; dir: string }> {
-  const res = await fetch(`${MCP_CONTROL}/control/reset`, { method: 'POST' });
+export async function resetEngagementRun(maxRequests = 120): Promise<{ runId: string; dir: string; maxRequests: number }> {
+  const res = await fetch(`${MCP_CONTROL}/control/reset`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ maxRequests }),
+  });
   if (!res.ok) throw new Error(`reset failed: ${res.status}`);
-  return (await res.json()) as { runId: string; dir: string };
+  return (await res.json()) as { runId: string; dir: string; maxRequests: number };
 }
 
 export async function mcpState(): Promise<any> {

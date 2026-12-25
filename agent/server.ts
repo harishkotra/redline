@@ -12,9 +12,9 @@
  */
 import express from 'express';
 import { EventEmitter } from 'node:events';
-import { writeFileSync, existsSync } from 'node:fs';
+import { writeFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildEngagementGraph, BUDGET, type RunContext } from './graph.ts';
+import { buildEngagementGraph, BUDGET, type RunContext, type RunControl } from './graph.ts';
 import { makeModel, testConnection } from './llm.ts';
 import { McpTools, mcpState, resetEngagementRun, MCP_CONTROL } from './mcp-client.ts';
 import { renderReport, type TranscriptLike } from './report.ts';
@@ -35,6 +35,8 @@ interface ActiveRun {
   report: string;
   finished: boolean;
   mcpDir: string;
+  control: RunControl;
+  stopped: boolean;
 }
 
 let active: ActiveRun | null = null;
@@ -53,6 +55,7 @@ function emptySnapshot(runId: string): RunSnapshot {
     events: [],
     summary: '',
     wallClockMs: 0,
+    paused: false,
   };
 }
 
@@ -65,6 +68,28 @@ function publicConfig(c: EngagementConfig): EngagementConfig {
   return { ...c, apiKey: c.apiKey ? '***' : '' };
 }
 
+/** Write the same meta.json the headless runner writes, so History can summarize UI runs. */
+function writeMeta(run: ActiveRun) {
+  const meta = {
+    runId: run.runId,
+    model: run.config.model,
+    baseUrl: run.config.baseUrl,
+    startedAt: new Date(run.startedAt).toISOString(),
+    wallClockMs: run.snapshot.wallClockMs,
+    requestsUsed: run.snapshot.requestsUsed,
+    budget: run.snapshot.budget,
+    findings: run.snapshot.findings.length,
+    protected: run.snapshot.protectedRoutes.length,
+    hypotheses: run.snapshot.hypotheses.map((h) => ({
+      route: h.route,
+      status: h.status,
+      attempts: h.attempts.length,
+    })),
+    status: run.snapshot.status,
+  };
+  writeFileSync(join(run.mcpDir, 'meta.json'), JSON.stringify(meta, null, 2) + '\n');
+}
+
 function validateConfig(raw: any): EngagementConfig {
   const c: EngagementConfig = {
     baseUrl: String(raw?.baseUrl ?? DEFAULT_CONFIG.baseUrl).replace(/\/+$/, ''),
@@ -72,6 +97,8 @@ function validateConfig(raw: any): EngagementConfig {
     model: String(raw?.model ?? DEFAULT_CONFIG.model),
     temperature: Math.min(2, Math.max(0, Number(raw?.temperature ?? DEFAULT_CONFIG.temperature))),
     maxHypotheses: Math.min(6, Math.max(1, Number(raw?.maxHypotheses ?? DEFAULT_CONFIG.maxHypotheses))),
+    maxRequests: Math.min(BUDGET, Math.max(1, Number(raw?.maxRequests ?? DEFAULT_CONFIG.maxRequests))),
+    focus: String(raw?.focus ?? '').slice(0, 500),
   };
   if (!/^https?:\/\//.test(c.baseUrl)) throw new Error('baseUrl must start with http:// or https://');
   if (!c.model) throw new Error('model is required');
@@ -83,7 +110,13 @@ async function runEngagement(run: ActiveRun, ctx: RunContext) {
     const graph = buildEngagementGraph();
     const thread = { configurable: { thread_id: run.runId, ctx } };
     const stream = await graph.stream(
-      { runId: run.runId, maxHypotheses: run.config.maxHypotheses, status: 'recon' },
+      {
+        runId: run.runId,
+        maxHypotheses: run.config.maxHypotheses,
+        budget: run.config.maxRequests,
+        focus: run.config.focus,
+        status: 'recon',
+      },
       { ...thread, streamMode: 'values', recursionLimit: 120 },
     );
 
@@ -95,7 +128,8 @@ async function runEngagement(run: ActiveRun, ctx: RunContext) {
         ...values,
         runId: run.runId,
         node: ctx.node,
-        budget: BUDGET,
+        budget: values.budget ?? run.config.maxRequests,
+        paused: run.control.paused,
         events: (values.events ?? []).slice(-400),
       };
       broadcast(run, { type: 'state', state: run.snapshot });
@@ -105,6 +139,7 @@ async function runEngagement(run: ActiveRun, ctx: RunContext) {
     run.transcripts = (mcp.transcripts ?? []).filter((t: any) => t.kind !== 'replay');
     run.snapshot.wallClockMs = Date.now() - run.startedAt;
     run.snapshot.requestsUsed = mcp.requestsUsed ?? run.snapshot.requestsUsed;
+    run.snapshot.budget = mcp.budget ?? run.config.maxRequests;
     run.snapshot.status = (last?.status ?? 'complete') as RunSnapshot['status'];
     run.snapshot.node = 'report';
     run.snapshot.summary = last?.summary ?? '';
@@ -116,6 +151,7 @@ async function runEngagement(run: ActiveRun, ctx: RunContext) {
       startedAt: run.startedAt,
       wallClockMs: run.snapshot.wallClockMs,
       requestsUsed: run.snapshot.requestsUsed,
+      budget: run.snapshot.budget,
       routes: run.snapshot.routes,
       hypotheses: run.snapshot.hypotheses,
       findings: run.snapshot.findings,
@@ -123,11 +159,43 @@ async function runEngagement(run: ActiveRun, ctx: RunContext) {
       transcripts: run.transcripts,
     });
     writeFileSync(join(run.mcpDir, 'report.md'), run.report);
+    writeMeta(run);
     run.finished = true;
     broadcast(run, { type: 'state', state: run.snapshot });
     broadcast(run, { type: 'done', snapshot: run.snapshot });
   } catch (err) {
     run.finished = true;
+    if (run.stopped) {
+      run.snapshot.status = 'stopped';
+      run.snapshot.node = 'stopped';
+      run.snapshot.summary = `Stopped by operator after ${run.snapshot.requestsUsed} requests.`;
+      run.snapshot.wallClockMs = Date.now() - run.startedAt;
+      const mcp = await mcpState().catch(() => null);
+      if (mcp) {
+        run.snapshot.requestsUsed = mcp.requestsUsed ?? run.snapshot.requestsUsed;
+        run.snapshot.budget = mcp.budget ?? run.snapshot.budget;
+        run.transcripts = (mcp.transcripts ?? []).filter((t: any) => t.kind !== 'replay');
+      }
+      run.report = renderReport({
+        runId: run.runId,
+        model: run.config.model,
+        baseUrl: run.config.baseUrl,
+        startedAt: run.startedAt,
+        wallClockMs: run.snapshot.wallClockMs,
+        requestsUsed: run.snapshot.requestsUsed,
+        budget: run.snapshot.budget,
+        routes: run.snapshot.routes,
+        hypotheses: run.snapshot.hypotheses,
+        findings: run.snapshot.findings,
+        protectedRoutes: run.snapshot.protectedRoutes,
+        transcripts: run.transcripts,
+      });
+      writeFileSync(join(run.mcpDir, 'report.md'), run.report);
+      writeMeta(run);
+      broadcast(run, { type: 'state', state: run.snapshot });
+      broadcast(run, { type: 'done', snapshot: run.snapshot });
+      return;
+    }
     run.snapshot.status = 'error';
     run.snapshot.error = (err as Error).message;
     broadcast(run, { type: 'error', error: (err as Error).message });
@@ -149,10 +217,29 @@ app.post('/api/engagement', async (req, res) => {
   }
 
   try {
-    const reset = await resetEngagementRun();
+    const reset = await resetEngagementRun(config.maxRequests);
     const tools = await McpTools.connect();
     const model = makeModel(config);
     const startedAt = Date.now();
+
+    let resumeResolve: (() => void) | null = null;
+    const control: RunControl = {
+      paused: false,
+      aborted: false,
+      resume: () => {
+        const resolve = resumeResolve;
+        resumeResolve = null;
+        resolve?.();
+      },
+      wait: async () => {
+        if (control.aborted) throw new Error('STOPPED_BY_OPERATOR');
+        if (!control.paused) return;
+        await new Promise<void>((resolve) => {
+          resumeResolve = resolve;
+        });
+        if (control.aborted) throw new Error('STOPPED_BY_OPERATOR');
+      },
+    };
 
     const run: ActiveRun = {
       runId: reset.runId,
@@ -165,6 +252,8 @@ app.post('/api/engagement', async (req, res) => {
       report: '',
       finished: false,
       mcpDir: reset.dir,
+      control,
+      stopped: false,
     };
     run.snapshot.status = 'recon';
     active = run;
@@ -174,6 +263,7 @@ app.post('/api/engagement', async (req, res) => {
       config,
       model,
       tools,
+      control,
       source: '',
       seed: '',
       startedAt,
@@ -191,7 +281,7 @@ app.post('/api/engagement', async (req, res) => {
       dir: reset.dir,
       model: config.model,
       config: publicConfig(config),
-      budget: BUDGET,
+      budget: config.maxRequests,
     });
 
     void runEngagement(run, ctx).finally(() => {
@@ -230,6 +320,7 @@ app.get('/api/state', (_req, res) => {
   res.json({
     state: active.snapshot,
     running: !active.finished,
+    paused: active.control.paused,
     runId: active.runId,
     dir: active.mcpDir,
     model: active.config.model,
@@ -239,6 +330,113 @@ app.get('/api/state', (_req, res) => {
 
 app.get('/api/transcripts', (_req, res) => {
   res.json({ transcripts: active?.transcripts ?? [] });
+});
+
+app.post('/api/pause', (req, res) => {
+  if (!active || active.finished) {
+    res.status(409).json({ error: 'no running engagement' });
+    return;
+  }
+  const paused = Boolean(req.body?.paused);
+  active.control.paused = paused;
+  active.snapshot.paused = paused;
+  const event = {
+    node: 'operator',
+    phase: paused ? 'paused' : 'resumed',
+    payload: { paused },
+    t: Date.now(),
+  };
+  broadcast(active, { type: 'event', event });
+  broadcast(active, { type: 'state', state: active.snapshot });
+  if (!paused) active.control.resume();
+  res.json({ ok: true, paused });
+});
+
+app.post('/api/stop', async (_req, res) => {
+  if (!active || active.finished) {
+    res.status(409).json({ error: 'no running engagement' });
+    return;
+  }
+  active.stopped = true;
+  active.control.aborted = true;
+  active.control.paused = false;
+  active.control.resume();
+  active.snapshot.status = 'stopped';
+  active.snapshot.paused = false;
+  broadcast(active, {
+    type: 'event',
+    event: { node: 'operator', phase: 'stopped', payload: {}, t: Date.now() },
+  });
+  broadcast(active, { type: 'state', state: active.snapshot });
+  res.json({ ok: true, stopped: true });
+});
+
+const RUNS_DIR = join(process.cwd(), 'runs');
+app.get('/api/runs', (_req, res) => {
+  let dirs: string[] = [];
+  try {
+    dirs = readdirSync(RUNS_DIR).filter((d) => /^[A-Za-z0-9._-]+$/.test(d));
+  } catch {
+    res.json({ runs: [] });
+    return;
+  }
+  const runs = dirs
+    .map((id) => {
+      const metaPath = join(RUNS_DIR, id, 'meta.json');
+      let meta: any = null;
+      try {
+        meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+      } catch {
+        meta = null;
+      }
+      return {
+        runId: id,
+        findings: meta?.findings ?? null,
+        protected: meta?.protected ?? null,
+        requestsUsed: meta?.requestsUsed ?? null,
+        budget: meta?.budget ?? 120,
+        wallClockMs: meta?.wallClockMs ?? null,
+        model: meta?.model ?? null,
+        hasReport: existsSync(join(RUNS_DIR, id, 'report.md')),
+      };
+    })
+    .sort((a, b) => (a.runId < b.runId ? 1 : -1));
+  res.json({ runs });
+});
+
+app.get('/api/runs/:id', (req, res) => {
+  const id = req.params.id;
+  if (!/^[A-Za-z0-9._-]+$/.test(id)) {
+    res.status(400).json({ error: 'invalid run id' });
+    return;
+  }
+  const base = join(RUNS_DIR, id);
+  if (!existsSync(base)) {
+    res.status(404).json({ error: 'run not found' });
+    return;
+  }
+  let report = '';
+  let meta: any = null;
+  try {
+    report = readFileSync(join(base, 'report.md'), 'utf8');
+  } catch {
+    report = '';
+  }
+  try {
+    meta = JSON.parse(readFileSync(join(base, 'meta.json'), 'utf8'));
+  } catch {
+    meta = null;
+  }
+  let transcripts: any[] = [];
+  try {
+    transcripts = readFileSync(join(base, 'transcripts.jsonl'), 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+  } catch {
+    transcripts = [];
+  }
+  res.json({ runId: id, report, meta, transcripts });
 });
 
 app.post('/api/replay', async (req, res) => {

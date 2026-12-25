@@ -1,5 +1,4 @@
 import type { Finding, Hypothesis, ProtectedRoute, RouteInfo } from './types.ts';
-import { BUDGET } from './graph.ts';
 
 export interface TranscriptLike {
   transcriptId: string;
@@ -18,6 +17,7 @@ export interface ReportInput {
   startedAt: number;
   wallClockMs: number;
   requestsUsed: number;
+  budget: number;
   routes: RouteInfo[];
   hypotheses: Hypothesis[];
   findings: Finding[];
@@ -41,7 +41,7 @@ export function renderReport(input: ReportInput): string {
   lines.push(`| Model | \`${input.model}\` via \`${input.baseUrl}\` |`);
   lines.push(`| Started | ${started} |`);
   lines.push(`| Wall clock | ${(input.wallClockMs / 1000).toFixed(1)}s |`);
-  lines.push(`| Requests | ${input.requestsUsed} / ${BUDGET} |`);
+  lines.push(`| Requests | ${input.requestsUsed} / ${input.budget} |`);
   lines.push(`| Findings | ${input.findings.length} |`);
   lines.push(`| Protected | ${input.protectedRoutes.length} |`);
   lines.push('');

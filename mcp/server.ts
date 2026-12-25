@@ -70,8 +70,8 @@ function buildServer() {
     async ({ method, path, headers, body, url }) => {
       const run = getRun();
       if (run.finished) return toolError('engagement finished; no further requests');
-      if (run.requestsUsed >= MAX_REQUESTS) {
-        return toolError(`request budget exhausted (${MAX_REQUESTS}/${MAX_REQUESTS})`);
+      if (run.requestsUsed >= run.maxRequests) {
+        return toolError(`request budget exhausted (${run.maxRequests}/${run.maxRequests})`);
       }
 
       let target: URL;
@@ -407,7 +407,7 @@ app.get('/control/state', (_req, res) => {
     dir: run.dir,
     requestsUsed: run.requestsUsed,
     replaysUsed: run.replaysUsed,
-    budget: MAX_REQUESTS,
+    budget: run.maxRequests,
     remaining: budgetRemaining(),
     findings: run.findings,
     protected: run.protected,
@@ -417,9 +417,10 @@ app.get('/control/state', (_req, res) => {
   });
 });
 
-app.post('/control/reset', (_req, res) => {
-  const run = resetRun();
-  res.json({ ok: true, runId: run.runId, dir: run.dir });
+app.post('/control/reset', (req, res) => {
+  const requested = Number(req.body?.maxRequests ?? MAX_REQUESTS);
+  const run = resetRun(requested);
+  res.json({ ok: true, runId: run.runId, dir: run.dir, maxRequests: run.maxRequests });
 });
 
 // Phase 6 (replay) calls this so a live re-send is recorded but does not eat the

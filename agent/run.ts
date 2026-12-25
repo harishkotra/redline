@@ -23,6 +23,8 @@ const config: EngagementConfig = {
   model: process.env.REDLINE_MODEL ?? 'deepseek-v4.1-flash',
   temperature: Number(process.env.REDLINE_TEMPERATURE ?? 0.2),
   maxHypotheses: Math.min(6, Math.max(1, Number(process.env.REDLINE_MAX_HYPOTHESES ?? 6))),
+  maxRequests: Math.min(120, Math.max(1, Number(process.env.REDLINE_MAX_REQUESTS ?? 120))),
+  focus: process.env.REDLINE_FOCUS ?? '',
 };
 
 if (!config.apiKey) {
@@ -30,11 +32,11 @@ if (!config.apiKey) {
   process.exit(1);
 }
 
-const reset = await resetEngagementRun();
+const reset = await resetEngagementRun(config.maxRequests);
 const startedAt = Date.now();
 console.log(`[run] ${reset.runId}`);
 console.log(`[run] model ${config.model} via ${config.baseUrl}`);
-console.log(`[run] target http://127.0.0.1:4010 · budget ${BUDGET}`);
+console.log(`[run] target http://127.0.0.1:4010 · budget ${config.maxRequests}`);
 
 const tools = await McpTools.connect();
 const model = makeModel(config);
@@ -44,6 +46,7 @@ const ctx: RunContext = {
   config,
   model,
   tools,
+  control: { paused: false, aborted: false, wait: async () => {}, resume: () => {} },
   source: '',
   seed: '',
   startedAt,
@@ -67,7 +70,7 @@ const ctx: RunContext = {
 const graph = buildEngagementGraph();
 let last: any = null;
 const stream = await graph.stream(
-  { runId: reset.runId, maxHypotheses: config.maxHypotheses, status: 'recon' },
+  { runId: reset.runId, maxHypotheses: config.maxHypotheses, budget: config.maxRequests, focus: config.focus, status: 'recon' },
   { configurable: { thread_id: reset.runId, ctx }, streamMode: 'values', recursionLimit: 120 },
 );
 for await (const values of stream as AsyncIterable<any>) last = values;
@@ -83,6 +86,7 @@ const report = renderReport({
   startedAt,
   wallClockMs,
   requestsUsed: mcp.requestsUsed,
+  budget: mcp.budget ?? config.maxRequests,
   routes: last?.routes ?? [],
   hypotheses: last?.hypotheses ?? [],
   findings: last?.findings ?? [],
@@ -101,7 +105,7 @@ writeFileSync(
       startedAt: new Date(startedAt).toISOString(),
       wallClockMs,
       requestsUsed: mcp.requestsUsed,
-      budget: BUDGET,
+      budget: mcp.budget ?? config.maxRequests,
       findings: (last?.findings ?? []).length,
       protected: (last?.protectedRoutes ?? []).length,
       hypotheses: (last?.hypotheses ?? []).map((h: any) => ({ route: h.route, status: h.status, attempts: h.attempts.length })),
@@ -114,7 +118,7 @@ writeFileSync(
 console.log('\n================ RESULT ================');
 console.log(`run:        ${reset.runId}`);
 console.log(`wall clock: ${(wallClockMs / 1000).toFixed(1)}s`);
-console.log(`requests:   ${mcp.requestsUsed} / ${BUDGET}`);
+console.log(`requests:   ${mcp.requestsUsed} / ${mcp.budget ?? config.maxRequests}`);
 console.log(`findings:   ${(last?.findings ?? []).length}`);
 for (const f of last?.findings ?? []) console.log(`  - [${f.severity}] ${f.title} → ${f.route} (${f.transcriptId})`);
 console.log(`protected:  ${(last?.protectedRoutes ?? []).length}`);

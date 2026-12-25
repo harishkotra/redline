@@ -51,3 +51,34 @@ export function exportReport() {
 export function getReport() {
   return fetch('/api/report').then((r) => (r.ok ? r.text() : ''));
 }
+
+export function pauseEngagement(paused: boolean) {
+  return jsonFetch<{ ok: boolean; paused: boolean }>('/api/pause', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ paused }),
+  });
+}
+
+export function stopEngagement() {
+  return jsonFetch<{ ok: boolean; stopped: boolean }>('/api/stop', { method: 'POST' });
+}
+
+export interface RunSummary {
+  runId: string;
+  findings: number | null;
+  protected: number | null;
+  requestsUsed: number | null;
+  budget: number;
+  wallClockMs: number | null;
+  model: string | null;
+  hasReport: boolean;
+}
+
+export function listRuns() {
+  return jsonFetch<{ runs: RunSummary[] }>('/api/runs');
+}
+
+export function getRun(id: string) {
+  return jsonFetch<{ runId: string; report: string; meta: any; transcripts: any[] }>(`/api/runs/${encodeURIComponent(id)}`);
+}

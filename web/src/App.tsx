@@ -5,7 +5,16 @@ import SettingsPanel from './components/SettingsPanel.tsx';
 import BudgetGauge from './components/BudgetGauge.tsx';
 import ReportPane from './components/ReportPane.tsx';
 import ReplayPanel, { type ReplayResult } from './components/ReplayPanel.tsx';
-import { exportReport, getState, replayTranscript, startEngagement, testConnection } from './api.ts';
+import HistoryPanel from './components/HistoryPanel.tsx';
+import {
+  exportReport,
+  getState,
+  pauseEngagement,
+  replayTranscript,
+  startEngagement,
+  stopEngagement,
+  testConnection,
+} from './api.ts';
 import {
   DEFAULT_CONFIG,
   type EngagementConfig,
@@ -162,6 +171,7 @@ const STATUS_LABEL: Record<string, string> = {
   testing: 'testing',
   complete: 'complete',
   budget_exhausted: 'budget exhausted',
+  stopped: 'stopped',
   error: 'error',
 };
 
@@ -173,6 +183,7 @@ export default function App() {
   const [lastEvent, setLastEvent] = useState<string>('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [replay, setReplay] = useState<{
     finding: Finding | null;
     result: ReplayResult | null;
@@ -233,6 +244,9 @@ export default function App() {
             return next;
           });
         }
+        if (e.phase === 'paused') setSnapshot((sn) => ({ ...sn, paused: true }));
+        if (e.phase === 'resumed') setSnapshot((sn) => ({ ...sn, paused: false }));
+        if (e.phase === 'stopped') setSnapshot((sn) => ({ ...sn, status: 'stopped', paused: false }));
         if (e.phase === 'finding' && e.payload?.finding) {
           const f = e.payload.finding;
           setTranscripts((prev) => {
@@ -302,7 +316,26 @@ export default function App() {
 
   const status = snapshot.status;
   const isRunning = status === 'recon' || status === 'testing';
-  const done = status === 'complete' || status === 'budget_exhausted';
+  const done = status === 'complete' || status === 'budget_exhausted' || status === 'stopped';
+
+  const togglePause = async () => {
+    try {
+      const r = await pauseEngagement(!snapshot.paused);
+      setSnapshot((s) => ({ ...s, paused: r.paused }));
+    } catch (err) {
+      setBanner((err as Error).message);
+    }
+  };
+
+  const stopRun = async () => {
+    if (!window.confirm('Stop the engagement? Verified findings so far are kept in the report.')) return;
+    try {
+      await stopEngagement();
+      setSnapshot((s) => ({ ...s, status: 'stopped', paused: false }));
+    } catch (err) {
+      setBanner((err as Error).message);
+    }
+  };
 
   const stageStatus = useMemo(() => {
     if (status === 'idle') return 'Awaiting engagement';
@@ -310,6 +343,7 @@ export default function App() {
     if (status === 'testing') return lastEvent || 'Testing hypotheses';
     if (status === 'complete') return 'Engagement complete';
     if (status === 'budget_exhausted') return 'Request budget exhausted';
+    if (status === 'stopped') return 'Stopped by operator';
     return 'Error';
   }, [status, lastEvent]);
 
@@ -335,6 +369,19 @@ export default function App() {
             <i /> {STATUS_LABEL[status] ?? status}
           </span>
           <BudgetGauge used={snapshot.requestsUsed} budget={snapshot.budget} />
+          {isRunning && (
+            <div className="run-controls">
+              <button className="ghost-btn" onClick={togglePause}>
+                {snapshot.paused ? 'Resume' : 'Pause'}
+              </button>
+              <button className="ghost-btn danger" onClick={stopRun}>
+                Stop
+              </button>
+            </div>
+          )}
+          <button className="ghost-btn" onClick={() => setHistoryOpen(true)}>
+            History
+          </button>
           {done && (
             <button className="ghost-btn" onClick={() => setReportOpen(true)}>
               Report
@@ -371,6 +418,10 @@ export default function App() {
             </div>
             {snapshot.runId && <div className="stage-run">run {snapshot.runId}</div>}
           </div>
+
+          {snapshot.paused && isRunning && (
+            <div className="paused-flag">paused · the agent will hold before its next request</div>
+          )}
 
           {status === 'idle' && (
             <div className="begin-wrap">
@@ -426,6 +477,8 @@ export default function App() {
           onTest={testConnection}
         />
       )}
+
+      {historyOpen && <HistoryPanel onClose={() => setHistoryOpen(false)} />}
 
       {reportOpen && done && (
         <ReportPane

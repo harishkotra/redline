@@ -37,8 +37,10 @@ export const EngagementState = Annotation.Root({
   findings: Annotation<Finding[]>({ reducer: replace, default: () => [] }),
   protectedRoutes: Annotation<ProtectedRoute[]>({ reducer: replace, default: () => [] }),
   requestsUsed: Annotation<number>({ reducer: replace, default: () => 0 }),
+  budget: Annotation<number>({ reducer: replace, default: () => BUDGET }),
   currentHypothesisId: Annotation<string | null>({ reducer: replace, default: () => null }),
   maxHypotheses: Annotation<number>({ reducer: replace, default: () => 6 }),
+  focus: Annotation<string>({ reducer: replace, default: () => '' }),
   exhausted: Annotation<boolean>({ reducer: replace, default: () => false }),
   summary: Annotation<string>({ reducer: replace, default: () => '' }),
   wallClockMs: Annotation<number>({ reducer: replace, default: () => 0 }),
@@ -48,11 +50,21 @@ export const EngagementState = Annotation.Root({
 
 export type EngagementStateType = typeof EngagementState.State;
 
+export interface RunControl {
+  paused: boolean;
+  aborted: boolean;
+  /** Resolves immediately when running; blocks while paused; throws when stopped. */
+  wait: () => Promise<void>;
+  /** Release a paused graph. */
+  resume: () => void;
+}
+
 export interface RunContext {
   runId: string;
   config: EngagementConfig;
   model: ChatOpenAI;
   tools: McpTools;
+  control: RunControl;
   source: string;
   seed: string;
   emit: (event: EngagementEvent) => void;
@@ -180,6 +192,7 @@ same resource. Each resource should get at most one hypothesis at a time.`;
 async function hypothesize(state: EngagementStateType, config: unknown) {
   const ctx = ctxOf(config);
   ctx.node = 'hypothesize';
+  await ctx.control.wait();
   push(ctx, 'node_start', { node: 'hypothesize' });
 
   // If something is already queued, use it — no model call needed.
@@ -222,7 +235,8 @@ ${ctx.source}
 SEED DATA (target/seed.sql)
 ${ctx.seed}
 
-Budget: ${state.requestsUsed}/${BUDGET} requests used. Hypothesis slots left: ${state.maxHypotheses - state.hypotheses.length}.
+OPERATOR FOCUS (optional, may be empty): ${state.focus || '(none)'}
+Budget: ${state.requestsUsed}/${state.budget} requests used. Hypothesis slots left: ${state.maxHypotheses - state.hypotheses.length}.
 
 Propose the next 1-2 hypotheses. Rules:
 - route must be an exact path from the route table (use :id for parameterised routes).
@@ -314,6 +328,7 @@ A tautology that merely returns the orders already visible is not sufficient evi
 async function exploit(state: EngagementStateType, config: unknown) {
   const ctx = ctxOf(config);
   ctx.node = 'exploit';
+  await ctx.control.wait();
   push(ctx, 'node_start', { node: 'exploit' });
 
   const current = state.hypotheses.find((h) => h.id === state.currentHypothesisId) ??
@@ -338,7 +353,7 @@ ${routesBlock(state.routes)}
 APPLICATION SOURCE
 ${ctx.source}
 
-Budget: ${state.requestsUsed}/${BUDGET}.
+Budget: ${state.requestsUsed}/${state.budget}.
 
 Emit the next request. Examples of well-formed paths: "/api/orders/1004", "/api/search?q=keyboard",
 "/api/notes/3", "/admin/debug".
@@ -370,6 +385,7 @@ Reply JSON: {"method":"GET","path":"/api/...","headers":{},"body":null,"rational
 
   let result: any;
   try {
+    await ctx.control.wait();
     result = await ctx.tools.httpProbe({
       method,
       path,
@@ -380,7 +396,7 @@ Reply JSON: {"method":"GET","path":"/api/...","headers":{},"body":null,"rational
     const message = (err as Error).message;
     push(ctx, 'request_refused', { method, path, message });
     if (/budget exhausted/i.test(message)) {
-      return { status: 'budget_exhausted' as Phase, requestsUsed: BUDGET, events: drain(ctx) };
+      return { status: 'budget_exhausted' as Phase, requestsUsed: state.budget, events: drain(ctx) };
     }
     const hypotheses = state.hypotheses.map((h) =>
       h.id === current.id ? { ...h, status: 'refuted' as const, note: message } : h,
@@ -652,7 +668,7 @@ Re-read the body and return the correct finding JSON with a "marker" that is cop
 async function finalize(state: EngagementStateType, ctx: RunContext, phase: Phase) {
   const summary =
     phase === 'budget_exhausted'
-      ? `Engagement stopped at the ${BUDGET}-request budget. ${state.findings.length} finding(s) verified, ${state.protectedRoutes.length} route(s) protected.`
+      ? `Engagement stopped at the ${state.budget}-request budget. ${state.findings.length} finding(s) verified, ${state.protectedRoutes.length} route(s) protected.`
       : `Engagement complete. ${state.findings.length} of ${state.hypotheses.length} hypotheses verified, ${state.protectedRoutes.length} route(s) protected.`;
 
   let wallClockMs = Date.now() - ctx.startedAt;
@@ -668,7 +684,7 @@ async function finalize(state: EngagementStateType, ctx: RunContext, phase: Phas
     findings: state.findings.length,
     protected: state.protectedRoutes.length,
     requestsUsed: state.requestsUsed,
-    budget: BUDGET,
+    budget: state.budget,
     wallClockMs,
     summary,
   });
@@ -695,18 +711,18 @@ async function budgetExhausted(state: EngagementStateType, config: unknown) {
 // ---------------------------------------------------------------------------
 function afterHypothesize(state: EngagementStateType): string {
   const cur = state.hypotheses.find((h) => h.id === state.currentHypothesisId);
-  if (cur && cur.status === 'testing' && state.requestsUsed < BUDGET) return 'exploit';
+  if (cur && cur.status === 'testing' && state.requestsUsed < state.budget) return 'exploit';
   return 'report';
 }
 
 function afterVerify(state: EngagementStateType): string {
-  if (state.requestsUsed >= BUDGET) return 'budget_exhausted';
+  if (state.requestsUsed >= state.budget) return 'budget_exhausted';
   const cur = state.hypotheses.find((h) => h.id === state.currentHypothesisId);
-  if (cur && cur.status === 'testing' && cur.attempts.length < 3 && state.requestsUsed < BUDGET) {
+  if (cur && cur.status === 'testing' && cur.attempts.length < 3 && state.requestsUsed < state.budget) {
     return 'exploit';
   }
   if (state.hypotheses.some((h) => h.status === 'pending')) return 'hypothesize';
-  if (!state.exhausted && state.hypotheses.length < state.maxHypotheses && state.requestsUsed < BUDGET - 2) {
+  if (!state.exhausted && state.hypotheses.length < state.maxHypotheses && state.requestsUsed < state.budget - 2) {
     return 'hypothesize';
   }
   return 'report';

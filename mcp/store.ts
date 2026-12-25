@@ -52,6 +52,7 @@ export interface RunState {
   startedAt: number;
   dir: string;
   requestsUsed: number;
+  maxRequests: number;
   replaysUsed: number;
   transcripts: Map<string, Transcript>;
   findings: Finding[];
@@ -62,7 +63,8 @@ export interface RunState {
 
 let state: RunState = newRun();
 
-function newRun(): RunState {
+function newRun(maxRequests: number = MAX_REQUESTS): RunState {
+  const cap = Math.min(MAX_REQUESTS, Math.max(1, Math.floor(maxRequests || MAX_REQUESTS)));
   const runId = new Date().toISOString().replace(/[:.]/g, '-');
   const dir = join(process.cwd(), 'runs', runId);
   mkdirSync(dir, { recursive: true });
@@ -72,6 +74,7 @@ function newRun(): RunState {
     startedAt: Date.now(),
     dir,
     requestsUsed: 0,
+    maxRequests: cap,
     replaysUsed: 0,
     transcripts: new Map(),
     findings: [],
@@ -85,13 +88,13 @@ export function getRun(): RunState {
   return state;
 }
 
-export function resetRun(): RunState {
-  state = newRun();
+export function resetRun(maxRequests: number = MAX_REQUESTS): RunState {
+  state = newRun(maxRequests);
   return state;
 }
 
 export function budgetRemaining(): number {
-  return Math.max(0, MAX_REQUESTS - state.requestsUsed);
+  return Math.max(0, state.maxRequests - state.requestsUsed);
 }
 
 /** Persist one transcript to the run's jsonl, and return it. */

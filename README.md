@@ -85,10 +85,24 @@ npm run build         # builds web/dist
 npm run agent         # serves the built UI at http://127.0.0.1:4012
 ```
 
+### Rerunning after you enter credentials
+
+The key you type into the Settings panel lives only in this browser's `localStorage`
+(`redline.config.v1`). It is never written to the repo and never logged. To run again:
+
+1. Reload `http://127.0.0.1:4012` (or `:5173` in dev).
+2. The gear still has your base URL, key and model.
+3. Press **Begin engagement**. The agent server resets the MCP run and starts fresh.
+4. If a run is still in progress you will get `an engagement is already running`; press **Stop** first.
+
+Restarting the processes does not clear the browser config. Rotating the key? Type the new one into the gear
+and save; nothing else stores it.
+
 Headless run (writes `runs/<id>/report.md` and `transcripts.jsonl`):
 
 ```bash
-REDLINE_API_KEY=… REDLINE_MODEL=deepseek-v4.1-flash npx tsx agent/run.ts
+REDLINE_API_KEY=… REDLINE_MODEL=deepseek-v4.1-flash \
+  REDLINE_MAX_REQUESTS=40 REDLINE_FOCUS=/admin/stats npx tsx agent/run.ts
 ```
 
 ## The target
@@ -259,7 +273,7 @@ State channels and events are exposed at `GET /api/state` and `GET /api/stream`.
 - Camera drifts at ~0.02 rad/s when idle and eases to frame new nodes. Hovering a node shows method, route and
   `file:line`.
 - Budget gauge is computed from real `http_probe` counts.
-- States: idle, recon, testing, complete, budget exhausted, error.
+- States: idle, recon, testing, complete, budget exhausted, stopped, error.
 
 Replay re-sends the exact request live and shows it next to the recorded response, so the demo cannot be a
 canned capture. It is routed through `/control/replay` (loopback only) and does not consume the engagement
@@ -275,12 +289,26 @@ budget.
 |---|
 | ![replay](docs/graph-replay.png) |
 
-## Configuration
+## Configuration and operator controls
 
 The Settings panel supports base URL, API key, model, presets for Particle / LM Studio / Ollama / Gemini /
-custom, a temperature slider and a max-hypotheses stepper (1–6). **Test connection** makes one real call and
-prints the real provider error. Everything is persisted in `localStorage` and passed per request to the agent
-server. `ChatOpenAI` is constructed with `configuration.baseURL`; nothing is hardcoded.
+custom, a temperature slider, a max-hypotheses stepper (1–6), a **request budget** slider (1–120) and a
+**focus routes** field. **Test connection** makes one real call and prints the real provider error.
+Everything is persisted in `localStorage` and passed per request to the agent server. `ChatOpenAI` is
+constructed with `configuration.baseURL`; nothing is hardcoded.
+
+While a run is live the top bar exposes:
+
+| Control | What it does |
+|---|---|
+| **Pause / Resume** | Holds the agent before its next HTTP request. The current model call or transcript finishes first. The gate is server-side (`RunControl.wait`), so the browser closing does not bypass it. |
+| **Stop** | Aborts the run, finalizes `report.md` and `meta.json` with everything verified so far, and leaves the target untouched. |
+| **Budget** | The slider sets a per-run cap. The MCP tool layer clamps it to 120 and refuses request 121 regardless of what the agent believes. `budget_exhausted` is a real graph terminal. |
+| **Focus routes** | Free-text route hints injected into the hypothesis prompt (e.g. `/admin/stats, /api/orders/:id`). Coverage stays real; the model still has to prove anything it claims. |
+| **History** | Reads `runs/` and shows past reports, request counts, findings and transcripts read-only. |
+
+The `RunSnapshot` exposes `paused`, `status` (`idle`, `recon`, `testing`, `complete`, `budget_exhausted`,
+`stopped`, `error`) and the live budget over `GET /api/state` and SSE.
 
 ## Project layout
 

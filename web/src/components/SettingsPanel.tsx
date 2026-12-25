@@ -128,6 +128,31 @@ export default function SettingsPanel({
           </div>
         </label>
 
+        <label>
+          <span className="row">
+            Request budget <code>{draft.maxRequests} / 120</code>
+          </span>
+          <input
+            type="range"
+            min={1}
+            max={120}
+            step={1}
+            value={draft.maxRequests}
+            onChange={(e) => set('maxRequests', Number(e.target.value))}
+          />
+        </label>
+
+        <label>
+          Focus routes <span className="optional">optional, comma separated</span>
+          <textarea
+            rows={2}
+            placeholder="/admin/stats, /api/orders/:id"
+            value={draft.focus}
+            onChange={(e) => set('focus', e.target.value)}
+            spellCheck={false}
+          />
+        </label>
+
         {testResult && (
           <div className={testResult.ok ? 'test-result ok' : 'test-result bad'}>{testResult.text}</div>
         )}
